@@ -7,16 +7,15 @@ import openfl.text.TextFormat;
 import openfl.text.TextFieldAutoSize;
 import openfl.text.Font;
 import states.PlayState;
-import backend.ClientPrefs;
-import backend.Conductor;
 
-/** Original ADR-style FPS and memory HUD, adapted to the Reworked PlayState. */
+/** Combined FPS and memory counter in one top-left panel. */
 class FPSCounter extends Sprite
 {
 	public var currentFPS(default, null):Int;
 	public var memoryMegas(get, never):Float;
 	public static var highestMemoryMegas:Float = 0;
 	public var fpsText(default, null):TextField;
+	public var memoryText(default, null):TextField;
 	private var times:Array<Float> = [];
 	private var deltaTimeout:Float = 0;
 	private var fontLoaded:Bool = false;
@@ -54,17 +53,32 @@ class FPSCounter extends Sprite
 		fpsText.embedFonts = fontLoaded;
 		fpsText.defaultTextFormat = format;
 		fpsText.autoSize = TextFieldAutoSize.LEFT;
-		fpsText.multiline = true;
+		fpsText.multiline = false;
 		fpsText.x = BOX_PADDING_X;
 		fpsText.y = BOX_PADDING_Y;
 		addChild(fpsText);
+
+		memoryText = new TextField();
+		memoryText.selectable = false;
+		memoryText.mouseEnabled = false;
+		memoryText.embedFonts = fontLoaded;
+		memoryText.defaultTextFormat = format;
+		memoryText.autoSize = TextFieldAutoSize.LEFT;
+		memoryText.multiline = false;
+		memoryText.x = BOX_PADDING_X;
+		memoryText.y = BOX_PADDING_Y;
+		addChild(memoryText);
+		updateMemoryText();
 		updateText();
 	}
 
 	private function redrawBox():Void
 	{
-		var w:Float = Math.max(fpsText.textWidth, 150) + BOX_PADDING_X * 2;
-		var h:Float = fpsText.height + BOX_PADDING_Y * 2 + 6;
+		var w:Float = Math.max(Math.max(fpsText.textWidth, memoryText.textWidth), 150) + BOX_PADDING_X * 2;
+		var h:Float = BOX_PADDING_Y + fpsText.height + 2 + memoryText.height + BOX_PADDING_Y + 6;
+		memoryText.y = fpsText.y + fpsText.height + 2;
+
+		// One shared panel contains both lines: FPS first, memory directly below.
 		graphics.clear();
 		graphics.beginFill(0x000000, 0.60);
 		graphics.drawRect(0, 0, w, h);
@@ -104,24 +118,25 @@ class FPSCounter extends Sprite
 		if (PlayState.instance != null && PlayState.instance.isRendering)
 			fpsLine = 'FPS: ' + PlayState.instance.renderFPS + ' (RENDERING MODE)';
 		#end
-		var memLine:String = 'MEM: ' + formatMem(memoryMegas * 1024 * 1024)
-			+ ' / ' + formatMem(highestMemoryMegas * 1024 * 1024);
-		fpsText.text = fpsLine + '\n' + memLine;
-		if (PlayState.instance != null && ClientPrefs.data.infoDisplay != 'Off')
-		{
-			var seconds:Float = Conductor.songPosition / 1000;
-			var nps:Float = seconds > 0 ? PlayState.instance.totalPlayed / seconds : 0;
-			if (ClientPrefs.data.infoDisplay == 'NPS' || ClientPrefs.data.infoDisplay == 'Both')
-				fpsText.appendText('\n' + (Math.round(nps * 10) / 10) + ' NPS');
-		}
+		fpsText.text = fpsLine;
+		updateMemoryText();
 		if (fontLoaded)
 		{
 			if (currentFPS >= 60) fpsText.textColor = 0xFFFFFF;
 			else if (currentFPS >= 30) fpsText.textColor = 0xFFFF00 + Std.int(255 * ((currentFPS - 30) / 30));
 			else if (currentFPS >= 15) fpsText.textColor = 0xFF0000 + (Std.int(255 * ((currentFPS - 15) / 15)) << 8);
 			else fpsText.textColor = 0xFF0000;
+			memoryText.textColor = 0xFFFFFF;
 		}
 		redrawBox();
+	}
+
+	private function updateMemoryText():Void
+	{
+		if (memoryText == null) return;
+		var currentBytes:Float = memoryMegas * 1024 * 1024;
+		var peakBytes:Float = highestMemoryMegas * 1024 * 1024;
+		memoryText.text = 'MEM: ' + formatMem(currentBytes) + ' / ' + formatMem(peakBytes);
 	}
 
 	public static function formatMem(bytes:Float):String

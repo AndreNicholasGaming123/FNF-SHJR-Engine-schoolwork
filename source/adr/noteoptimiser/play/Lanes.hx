@@ -1,5 +1,10 @@
 package adr.noteoptimiser.play;
 
+import backend.ClientPrefs;
+import flixel.FlxG;
+import objects.Note;
+import states.PlayState;
+
 class Lanes
 {
 	public static inline var LEFT = 0;
@@ -101,15 +106,22 @@ class Lanes
 		return 0.7 * (w < SWAG_WIDTH ? w / SWAG_WIDTH : 1);
 	}
 
+	/**
+	 * Match the X position used by PlayState.generateStaticArrows() and
+	 * StrumNote.playerPosition(). Keeping one source of truth prevents the
+	 * NoteOptimiser lanes from drifting a few pixels away from the receptors.
+	 */
 	public static function strumX(keys:Int, lane:Int, side:Int, middle:Bool):Float
 	{
-		var w:Float = laneWidth(keys);
-		var total:Float = w * keys;
-		if(!middle) return (side == 0 ? 322 : 962) - total / 2 + w * lane;
-		if(side == 1) return 636 - total / 2 + w * lane;
-		var leftCount:Int = Std.int(keys / 2);
-		if(lane < leftCount) return 306 - w * leftCount + w * lane;
-		var rightStart:Float = Math.max(636 + total / 2 + 4, Math.min(971, 1271 - w * (keys - leftCount)));
-		return rightStart + w * (lane - leftCount);
+		var x:Float = middle ? PlayState.STRUM_X_MIDDLESCROLL : PlayState.STRUM_X;
+		x += 50 + Note.swagWidth * lane;
+		if (side == 1)
+			x += FlxG.width / 2;
+		else if (middle)
+		{
+			x += 310;
+			if (lane > 1) x += FlxG.width / 2 + 25;
+		}
+		return x + ClientPrefs.data.noteOptimiserXOffset;
 	}
 }

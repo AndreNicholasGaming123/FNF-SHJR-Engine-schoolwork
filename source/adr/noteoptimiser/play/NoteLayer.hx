@@ -31,6 +31,9 @@ class NoteLayer extends FlxBasic
 	public var farY:Float = 720;
 
 	public var showNotes:Bool = true;
+	// PlayState uses the standard StrumNote sprites as a separate topmost layer.
+	// Keep this false there to avoid drawing a second, batched set of receptors.
+	public var showStrums:Bool = true;
 	public var drawHolds:Bool = true;
 	public var showOpponent:Bool = true;
 	public var lightOpp:Bool = true;
@@ -151,10 +154,11 @@ class NoteLayer extends FlxBasic
 				// Reserve slots for receptors and splashes so dense charts cannot crowd them out.
 				quadLimit = MAX_QUADS - keys * 2;
 				if(showNotes) for(k in 0...keys) drawLane(side * keys + k, songTime);
-				// Receptors render after notes and always get their reserved quads.
+				// The standard StrumNote group is drawn by PlayState after this layer,
+				// guaranteeing receptors stay above scrolling notes on dense charts.
 				quadLimit = MAX_QUADS;
-				for (k in 0...keys) drawStrum(side * keys + k, songTime);
-				// Hit splashes intentionally remain above both notes and receptors.
+				if (showStrums) for (k in 0...keys) drawStrum(side * keys + k, songTime);
+				// Hit splashes intentionally remain above notes and receptors.
 				if (side == NoteStore.PLAYER ? splashPlayer : splashOpp) for (k in 0...keys) drawSplash(side * keys + k, songTime);
 			}
 			indices.length = quads;

@@ -244,7 +244,11 @@ class PackedNoteBuffer
 				if (_length64 == Int64.ofInt(0) && written == 0) lastTime = time;
 				else if (time < lastTime) nonDecreasingTime = false;
 				times.push(time);
-				lanes.push(lane);
+				// Psych charts use four opponent lanes followed by four player lanes.
+				// Wrap spam lane steps so generated notes never reference an invalid lane.
+				var wrappedLane:Int = lane % 8;
+				if (wrappedLane < 0) wrappedLane += 8;
+				lanes.push(wrappedLane);
 				sustains.push(sustain);
 				if (typeColumn != null) typeColumn.push(typeId);
 				lastTime = time;
@@ -473,6 +477,60 @@ class PackedNoteBuffer
 		writeChunkOffset = localIndex64(_length64);
 		extraFields.remove(Int64.toStr(asIndex64(index)));
 		nonDecreasingTime = false;
+		return true;
+	}
+
+	/**
+	 * Truncate the buffer to an earlier logical row count. This is used by
+	 * editor undo for compact-note generation. Whole trailing segments are
+	 * released at once, so reverting a large generated batch does not require
+	 * popping every discarded row individually.
+	 */
+	public function truncateTo(targetLength:Int64):Bool
+	{
+		if (targetLength < Int64.ofInt(0) || targetLength > _length64) return false;
+		if (targetLength == _length64) return true;
+
+		var chunkSize64:Int64 = Int64.ofInt(CHUNK_SIZE);
+		var fullChunks:Int = Int64.toInt(targetLength / chunkSize64);
+		var remainder:Int = Int64.toInt(targetLength % chunkSize64);
+		var keepChunks:Int = fullChunks + (remainder > 0 ? 1 : 0);
+
+		// Trim the retained partial segment, including its optional type column.
+		if (remainder > 0 && fullChunks < timeChunks.length)
+		{
+			while (timeChunks[fullChunks].length > remainder) timeChunks[fullChunks].pop();
+			while (laneChunks[fullChunks].length > remainder) laneChunks[fullChunks].pop();
+			while (sustainChunks[fullChunks].length > remainder) sustainChunks[fullChunks].pop();
+			if (typeChunks[fullChunks] != null)
+				while (typeChunks[fullChunks].length > remainder) typeChunks[fullChunks].pop();
+		}
+
+		// Release complete segments beyond the new logical end.
+		while (timeChunks.length > keepChunks)
+		{
+			timeChunks.pop();
+			laneChunks.pop();
+			sustainChunks.pop();
+			typeChunks.pop();
+		}
+
+		// Remove sidecar fields belonging to discarded rows.
+		var staleKeys:Array<String> = [];
+		for (key in extraFields.keys())
+		{
+			var rowIndex:Int64 = Int64.parseString(key);
+			if (rowIndex >= targetLength) staleKeys.push(key);
+		}
+		for (key in staleKeys) extraFields.remove(key);
+
+		_length64 = targetLength;
+		writeChunkIndex = fullChunks;
+		writeChunkOffset = remainder;
+		if (_length64 > Int64.ofInt(0)) lastTime = getTime64(_length64 - Int64.ofInt(1));
+		else lastTime = -1.0e30;
+		// Truncation preserves order when it was known, but do not claim sortedness
+		// after arbitrary prior transforms such as stretch/shift.
 		return true;
 	}
 

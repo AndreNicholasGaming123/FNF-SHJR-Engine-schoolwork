@@ -4,6 +4,7 @@ import backend.Highscore;
 import backend.StageData;
 import backend.WeekData;
 import backend.Song;
+import backend.ShaderLoader;
 import backend.Rating;
 #if desktop
 import backend.FFMpeg;
@@ -217,9 +218,11 @@ class PlayState extends MusicBeatState
 	public var instakillOnMiss:Bool = false;
 	public var cpuControlled:Bool = false;
 	#if cpp
-	public var playfield:adr.noteoptimiser.Playfield = null;
+	public var noteOptimiser:adr.noteoptimiser.NoteOptimiser = null;
 	private var adrGCTimer:Float = 0;
 	#end
+	// Defer depth sorting until followStrumNote has finalized this frame's Y positions.
+	private var noteDepthSortPending:Bool = false;
 	public var practiceMode:Bool = false;
 	public var pressMissDamage:Float = 0.05;
 
@@ -504,9 +507,16 @@ class PlayState extends MusicBeatState
 		uiGroup = new FlxSpriteGroup();
 		comboGroup = new FlxSpriteGroup();
 		noteGroup = new FlxTypedGroup<FlxBasic>();
+		// Keep NoteOptimiser and animated receptors as ROOT-LEVEL siblings.
+		// HaxeFlixel draws later-added members in front: add receptors first,
+		// then the scrolling-note group so note bodies render OVER the strums.
+		// StrumNote sprites retain static/pressed/confirm animations; NoteOptimiser
+		// does not create a duplicate receptor set in gameplay.
 		add(comboGroup);
+		add(strumLineNotes);
 		add(noteGroup);
-		add(uiGroup); // Draw the HUD above the note field.
+		add(grpNoteSplashes);
+		add(uiGroup); // HUD stays above notes, receptors and splashes.
 
 		Conductor.songPosition = -Conductor.crochet * 5 + Conductor.offset;
 		var showTime:Bool = (ClientPrefs.data.timeBarType != 'Disabled');
@@ -527,7 +537,6 @@ class PlayState extends MusicBeatState
 		uiGroup.add(timeBar);
 		uiGroup.add(timeTxt);
 
-		noteGroup.add(strumLineNotes);
 
 		if(ClientPrefs.data.timeBarType == 'Song Name')
 		{
@@ -537,21 +546,24 @@ class PlayState extends MusicBeatState
 
 		#if cpp
 		// Prefer ADR's cached NoteOptimiser for charts whose note arrays were stripped at load.
-		var fromEditor:Bool = adr.noteoptimiser.Playfield.memEntry != null;
+		var fromEditor:Bool = adr.noteoptimiser.NoteOptimiser.memEntry != null;
 		if(fromEditor || (Song.notesStripped && Song.chartPath != null))
 		{
 			try
 			{
-				playfield = new adr.noteoptimiser.Playfield(this, fromEditor ? null : Song.chartPath);
-				strumLineNotes.visible = false;
+				noteOptimiser = new adr.noteoptimiser.NoteOptimiser(this, fromEditor ? null : Song.chartPath);
+				// Keep the normal animated receptors as an independent layer beneath
+				// the NoteOptimiser quads. Scrolling notes intentionally overlap them.
+				noteOptimiser.layer.showStrums = false;
+				strumLineNotes.visible = true;
 			}
 			catch(e:Dynamic)
 			{
 				trace('SHJR NoteOptimiser cache failed: $e');
 				addTextToDebug('SHJR NoteOptimiser failed; falling back to standard notes: $e', FlxColor.RED);
-				playfield = null;
-				if(adr.noteoptimiser.Playfield.stash != null)
-					adr.noteoptimiser.Playfield.giveBack(SONG);
+				noteOptimiser = null;
+				if(adr.noteoptimiser.NoteOptimiser.stash != null)
+					adr.noteoptimiser.NoteOptimiser.giveBack(SONG);
 				else if(adr.noteoptimiser.chart.AdrChart.isAdr(Song.chartPath) && sys.FileSystem.exists(adr.noteoptimiser.chart.AdrChart.diskPath(Song.chartPath)))
 				{
 					// Keep special/custom note behavior by expanding the packed file only on fallback.
@@ -565,31 +577,15 @@ class PlayState extends MusicBeatState
 				}
 			}
 		}
-		if(playfield == null && adr.noteoptimiser.Playfield.stash != null)
-			adr.noteoptimiser.Playfield.giveBack(SONG);
+		if(noteOptimiser == null && adr.noteoptimiser.NoteOptimiser.stash != null)
+			adr.noteoptimiser.NoteOptimiser.giveBack(SONG);
 		#end
 
 		generateSong();
 
-		// Keep whichever renderer owns the receptors above the generated note group.
-		// NoteOptimiser draws its own notes and receptors inside one NoteLayer, so that
-		// layer must be after `notes` in noteGroup or ordinary note sprites can cover
-		// its receptors (especially on dense charts). The standard renderer instead
-		// raises strumLineNotes after `notes`. Splashes remain the final note layer.
-		if (playfield != null && playfield.layer != null)
-		{
-			if (noteGroup.members.indexOf(playfield.layer) >= 0)
-			{
-				noteGroup.remove(playfield.layer, true);
-				noteGroup.add(playfield.layer);
-			}
-		}
-		else if (noteGroup.members.indexOf(strumLineNotes) >= 0)
-		{
-			noteGroup.remove(strumLineNotes, true);
-			noteGroup.add(strumLineNotes);
-		}
-		noteGroup.add(grpNoteSplashes);
+		// Root-level draw order: strumLineNotes (animated receptors) ->
+		// noteGroup (scrolling notes / NoteOptimiser) -> grpNoteSplashes -> uiGroup.
+		// Later siblings draw in front, so scrolling notes cover the receptor sprites.
 
 		camFollow = new FlxObject();
 		camFollow.setPosition(camPos.x, camPos.y);
@@ -638,7 +634,7 @@ class PlayState extends MusicBeatState
 		scoreTxt.visible = !ClientPrefs.data.hideHud;
 		uiGroup.add(scoreTxt);
 		#if cpp
-		if(playfield != null) maxScore = playfield.store.chartNoteCount * 350;
+		if(noteOptimiser != null) maxScore = noteOptimiser.store.chartNoteCount * 350;
 		#end
 		updateScoreText();
 
@@ -654,6 +650,8 @@ class PlayState extends MusicBeatState
 		uiGroup.cameras = [camHUD];
 		noteGroup.cameras = [camHUD];
 		comboGroup.cameras = [camHUD];
+		strumLineNotes.cameras = [camHUD];
+		grpNoteSplashes.cameras = [camHUD];
 
 		startingSong = true;
 
@@ -716,7 +714,7 @@ class PlayState extends MusicBeatState
 
 		stagesFunc(function(stage:BaseStage) stage.createPost());
 		#if cpp
-		if(playfield != null) playfield.setupVars();
+		if(noteOptimiser != null) noteOptimiser.setupVars();
 		#end
 		callOnScripts('onCreatePost');
 		
@@ -1191,7 +1189,7 @@ class PlayState extends MusicBeatState
 	public function clearNotesBefore(time:Float)
 	{
 		#if cpp
-		if(playfield != null) playfield.skipTo(time + 350);
+		if(noteOptimiser != null) noteOptimiser.skipTo(time + 350);
 		#end
 		var i:Int = unspawnNotes.length - 1;
 		while (i >= 0) {
@@ -1466,8 +1464,15 @@ class PlayState extends MusicBeatState
 		catch (e:Dynamic) {}
 		FlxG.sound.list.add(inst);
 
+		// The standard Note-object renderer is only the compatibility fallback.
+		// NoteOptimiser owns chart-note rendering whenever it is active, so do not
+		// attach a second note group to the display list.
 		notes = new FlxTypedGroup<Note>();
+		#if cpp
+		if (noteOptimiser == null) noteGroup.add(notes);
+		#else
 		noteGroup.add(notes);
+		#end
 
 		try
 		{
@@ -1491,6 +1496,12 @@ class PlayState extends MusicBeatState
 		var ghostNotesCaught:Int = 0;
 		var daBpm:Float = Conductor.bpm;
 	
+		// Do not build legacy Note/sustain sprites when NoteOptimiser is active.
+		// Its packed NoteStore is the single source of scrolling chart notes.
+		#if cpp
+		if (noteOptimiser == null)
+		{
+		#end
 		for (section in sectionsData)
 		{
 			if (section.changeBPM != null && section.changeBPM && section.bpm != null && daBpm != section.bpm)
@@ -1604,6 +1615,9 @@ class PlayState extends MusicBeatState
 				oldNote = swagNote;
 			}
 		}
+		#if cpp
+		}
+		#end
 		trace('["${SONG.song.toUpperCase()}" CHART INFO]: Ghost Notes Cleared: $ghostNotesCaught');
 		for (event in songData.events) //Event Notes
 			for (i in 0...event[1].length)
@@ -2070,6 +2084,7 @@ class PlayState extends MusicBeatState
 				var dunceNote:Note = unspawnNotes[0];
 				notes.insert(0, dunceNote);
 				dunceNote.spawned = true;
+				noteDepthSortPending = true;
 
 				callOnLuas('onSpawnNote', [notes.members.indexOf(dunceNote), dunceNote.noteData, dunceNote.noteType, dunceNote.isSustainNote, dunceNote.strumTime]);
 				callOnHScript('onSpawnNote', [dunceNote]);
@@ -2154,14 +2169,22 @@ class PlayState extends MusicBeatState
 		#end
 
 		#if cpp
-		if(playfield != null && !paused) playfield.update(elapsed, Conductor.songPosition);
-		else if(playfield == null && !paused) updateNoteNPS();
+		if(noteOptimiser != null && !paused) noteOptimiser.update(elapsed, Conductor.songPosition);
+		else if(noteOptimiser == null && !paused) updateNoteNPS();
 		#else
 		if(!paused) updateNoteNPS();
 		#end
 
 		if(!ClientPrefs.data.disableScriptVariableSync) setOnScripts('botPlay', cpuControlled);
 		callOnScripts('onUpdatePost', [elapsed]);
+		// Sort only after followStrumNote and onUpdatePost have finalized this
+		// frame's note positions. This is the depth-order stage, not spawn-time
+		// sorting (unspawnNotes remains chronologically ascending).
+		if (noteDepthSortPending) {
+			if (generatedMusic && notes != null && notes.length > 1)
+				notes.sort(FlxSort.byY, ClientPrefs.data.downScroll ? FlxSort.ASCENDING : FlxSort.DESCENDING);
+			noteDepthSortPending = false;
+		}
 		#if desktop
 		if(renderActive)
 		{
@@ -3109,6 +3132,7 @@ class PlayState extends MusicBeatState
 		#end
 
 		// obtain notes that the player can hit
+		var optimiserHit:Bool = false;
 		var plrInputNotes:Array<Note> = notes.members.filter(function(n:Note):Bool {
 			var canHit:Bool = n != null && !strumsBlocked[n.noteData] && n.canBeHit && n.mustPress && !n.tooLate && !n.wasGoodHit && !n.blockHit;
 			return canHit && !n.isSustainNote && n.noteData == key;
@@ -3137,10 +3161,11 @@ class PlayState extends MusicBeatState
 		else
 		{
 			#if cpp
-			var fieldHandled:Bool = playfield != null && playfield.press(key, Conductor.songPosition);
+			var fieldHandled:Bool = noteOptimiser != null && noteOptimiser.press(key, Conductor.songPosition);
 			#else
 			var fieldHandled:Bool = false;
 			#end
+			optimiserHit = fieldHandled;
 			if(!fieldHandled)
 			{
 				if (ClientPrefs.data.ghostTapping)
@@ -3158,10 +3183,20 @@ class PlayState extends MusicBeatState
 		Conductor.songPosition = lastTime;
 
 		var spr:StrumNote = playerStrums.members[key];
-		if(strumsBlocked[key] != true && spr != null && spr.animation.curAnim.name != 'confirm')
+		if(strumsBlocked[key] != true && spr != null)
 		{
-			spr.playAnim('pressed');
-			spr.resetAnim = 0;
+			if(optimiserHit)
+			{
+				// NoteOptimiser does not create Note objects, so trigger the same
+				// animated receptor confirmation that goodNoteHit normally performs.
+				spr.playAnim('confirm', true);
+				spr.resetAnim = Conductor.stepCrochet * 1.25 / 1000 / playbackRate;
+			}
+			else if(spr.animation.curAnim == null || spr.animation.curAnim.name != 'confirm')
+			{
+				spr.playAnim('pressed');
+				spr.resetAnim = 0;
+			}
 		}
 		callOnScripts('onKeyPress', [key]);
 	}
@@ -3554,8 +3589,8 @@ class PlayState extends MusicBeatState
 		stopGameRenderer();
 		#end
 		#if cpp
-		if(playfield != null) playfield.destroy();
-		playfield = null;
+		if(noteOptimiser != null) noteOptimiser.destroy();
+		noteOptimiser = null;
 		#end
 		if (psychlua.CustomSubstate.instance != null)
 		{
@@ -3646,10 +3681,9 @@ class PlayState extends MusicBeatState
 		setOnScripts('curBeat', curBeat);
 		callOnScripts('onBeatHit');
 
-		// Finalize note depth order after beat callbacks have finished changing notes.
-		// This keeps the Y sort as the last PlayState ordering step for the frame.
-		if (generatedMusic && notes != null)
-			notes.sort(FlxSort.byY, ClientPrefs.data.downScroll ? FlxSort.ASCENDING : FlxSort.DESCENDING);
+		// Beat callbacks may change note positions. Defer sorting until update()
+		// has finalized each note's Y coordinate and run onUpdatePost.
+		noteDepthSortPending = true;
 	}
 
 	public function characterBopper(beat:Int):Void
@@ -4035,16 +4069,17 @@ class PlayState extends MusicBeatState
 	public function createRuntimeShader(shaderName:String):ErrorHandledRuntimeShader
 	{
 		#if (!flash && sys)
-		if(!ClientPrefs.data.shaders) return new ErrorHandledRuntimeShader(shaderName);
+		var shaderKey:String = ShaderLoader.normalizeName(shaderName);
+		if(!ClientPrefs.data.shaders) return new ErrorHandledRuntimeShader(shaderKey);
 
-		if(!runtimeShaders.exists(shaderName) && !initLuaShader(shaderName))
+		if(!runtimeShaders.exists(shaderKey) && !initLuaShader(shaderKey))
 		{
-			FlxG.log.warn('Shader $shaderName is missing!');
-			return new ErrorHandledRuntimeShader(shaderName);
+			FlxG.log.warn('Fragment shader $shaderKey.frag is missing!');
+			return new ErrorHandledRuntimeShader(shaderKey);
 		}
 
-		var arr:Array<String> = runtimeShaders.get(shaderName);
-		return new ErrorHandledRuntimeShader(shaderName, arr[0], arr[1]);
+		var arr:Array<String> = runtimeShaders.get(shaderKey);
+		return new ErrorHandledRuntimeShader(shaderKey, arr[0], arr[1]);
 		#else
 		FlxG.log.warn("Platform unsupported for Runtime Shaders!");
 		return null;
@@ -4056,42 +4091,20 @@ class PlayState extends MusicBeatState
 		if(!ClientPrefs.data.shaders) return false;
 
 		#if (!flash && sys)
-		if(runtimeShaders.exists(name))
+		var shaderKey:String = ShaderLoader.normalizeName(name);
+		if(shaderKey.length == 0) return false;
+		if(runtimeShaders.exists(shaderKey)) return true;
+
+		var shaderData:Array<String> = ShaderLoader.load(shaderKey);
+		if(shaderData != null)
 		{
-			FlxG.log.warn('Shader $name was already initialized!');
+			runtimeShaders.set(shaderKey, shaderData);
 			return true;
 		}
-
-		for (folder in Mods.directoriesWithFile(Paths.getSharedPath(), 'shaders/'))
-		{
-			var frag:String = folder + name + '.frag';
-			var vert:String = folder + name + '.vert';
-			var found:Bool = false;
-			if(FileSystem.exists(frag))
-			{
-				frag = File.getContent(frag);
-				found = true;
-			}
-			else frag = null;
-
-			if(FileSystem.exists(vert))
-			{
-				vert = File.getContent(vert);
-				found = true;
-			}
-			else vert = null;
-
-			if(found)
-			{
-				runtimeShaders.set(name, [frag, vert]);
-				//trace('Found shader $name!');
-				return true;
-			}
-		}
 			#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
-			addTextToDebug('Missing shader $name .frag AND .vert files!', FlxColor.RED);
+			addTextToDebug('Missing fragment shader $shaderKey.frag!', FlxColor.RED);
 			#else
-			FlxG.log.warn('Missing shader $name .frag AND .vert files!');
+			FlxG.log.warn('Missing fragment shader $shaderKey.frag!');
 			#end
 		#else
 		FlxG.log.warn('This platform doesn\'t support Runtime Shaders!');

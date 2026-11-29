@@ -131,7 +131,7 @@ class Song
 	{
 		if(folder == null) folder = jsonInput;
 		#if cpp
-		adr.noteoptimiser.Playfield.giveBack(null);
+		adr.noteoptimiser.NoteOptimiser.giveBack(null);
 		#end
 		skipNotes = true;
 		PlayState.SONG = getChart(jsonInput, folder);
@@ -191,7 +191,7 @@ class Song
 		else if(ChartJsonStream.isSplitChart(_lastPath))
 		{
 			// Split charts are parsed into section metadata plus a disk-backed note stream.
-			// The editor/playfield consumes the prepared stream without building a giant JSON object graph.
+			// The editor/NoteOptimiser consumes the prepared stream without building a giant JSON object graph.
 			var streamedSong:Dynamic = ChartJsonStream.loadSong(_lastPath);
 			_stripped = true;
 			return fromObject({song: streamedSong}, jsonInput);
@@ -248,7 +248,7 @@ class Song
 		return null;
 	}
 
-	// skip every sectionNotes array, the playfield reads notes itself
+	// skip every sectionNotes array, the NoteOptimiser reads notes itself
 	// otherwise ram goes boom on million note charts
 	public static function readWithoutNotes(path:String):String
 	{

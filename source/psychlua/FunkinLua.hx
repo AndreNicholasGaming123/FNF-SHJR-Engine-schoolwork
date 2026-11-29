@@ -4,6 +4,7 @@ package psychlua;
 import backend.WeekData;
 import backend.Highscore;
 import backend.Song;
+import backend.ShaderLoader;
 
 import openfl.Lib;
 import openfl.utils.Assets;
@@ -1808,58 +1809,19 @@ class FunkinLua {
 		if(!ClientPrefs.data.shaders) return false;
 
 		#if (!flash && sys)
-		if(runtimeShaders.exists(name))
+		var shaderKey:String = ShaderLoader.normalizeName(name);
+		if(shaderKey.length == 0) return false;
+		if(runtimeShaders.exists(shaderKey)) return true;
+
+		var shaderData:Array<String> = ShaderLoader.load(shaderKey);
+		if(shaderData != null)
 		{
-			var shaderData:Array<String> = runtimeShaders.get(name);
-			if(shaderData != null && (shaderData[0] != null || shaderData[1] != null))
-			{
-				luaTrace('Shader $name was already initialized!');
-				return true;
-			}
+			runtimeShaders.set(shaderKey, shaderData);
+			return true;
 		}
-
-		var foldersToCheck:Array<String> = [Paths.getSharedPath('shaders/')];
-		#if MODS_ALLOWED
-		foldersToCheck.push(Paths.mods('shaders/'));
-		if(Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
-			foldersToCheck.insert(0, Paths.mods(Mods.currentModDirectory + '/shaders/'));
-
-		for(mod in Mods.getGlobalMods())
-			foldersToCheck.insert(0, Paths.mods(mod + '/shaders/'));
-		#end
-
-		for (folder in foldersToCheck)
-		{
-			if(FileSystem.exists(folder))
-			{
-				var frag:String = folder + name + '.frag';
-				var vert:String = folder + name + '.vert';
-				var found:Bool = false;
-				if(FileSystem.exists(frag))
-				{
-					frag = File.getContent(frag);
-					found = true;
-				}
-				else frag = null;
-
-				if(FileSystem.exists(vert))
-				{
-					vert = File.getContent(vert);
-					found = true;
-				}
-				else vert = null;
-
-				if(found)
-				{
-					runtimeShaders.set(name, [frag, vert]);
-					//trace('Found shader $name!');
-					return true;
-				}
-			}
-		}
-		luaTrace('Missing shader $name .frag AND .vert files!', false, false, FlxColor.RED);
+		luaTrace('Missing fragment shader $shaderKey.frag!', false, false, FlxColor.RED);
 		#else
-		luaTrace('This platform doesn\'t support Runtime Shaders!', false, false, FlxColor.RED);
+		luaTrace("This platform doesn't support Runtime Shaders!", false, false, FlxColor.RED);
 		#end
 		return false;
 	}

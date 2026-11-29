@@ -88,9 +88,9 @@ import states.TitleState;
 	public var noteLoadThreads:Int = 0;
 	public var runSplitCharts:Bool = false;
 	public var noteOptimiserPreset:String = 'Optimized';
+	public var noteOptimiserXOffset:Float = 0.0;
 
 	// SHJR Optimizations: compatible legacy ADR runtime controls.
-	public var infoDisplay:String = 'Off';
 	public var disablePopUpScore:Bool = false;
 	public var disableGCLag:Bool = false;
 	public var showRatingPopup:Bool = true;

@@ -99,6 +99,16 @@ class OptimizationsSubState extends BaseOptionsMenu
 		skip.decimals = 2;
 		addOption(skip);
 
+		var laneOffset:Option = new Option('Note Lane X Offset',
+			'Fine-adjust NoteOptimiser lanes horizontally to line up with the animated StrumNote receptors. 0 uses Psych Engine 1.0 positions exactly.',
+			'noteOptimiserXOffset', FLOAT);
+		laneOffset.displayFormat = '%vpx';
+		laneOffset.minValue = -16;
+		laneOffset.maxValue = 16;
+		laneOffset.changeValue = 0.5;
+		laneOffset.decimals = 1;
+		addOption(laneOffset);
+
 		addOption(new Option('Note Streaming',
 			'Loads distant chart blocks in the background. Auto enables streaming for multi-block charts.',
 			'noteStreamMode', STRING, ['Auto', 'On', 'Off']));
@@ -123,12 +133,8 @@ class OptimizationsSubState extends BaseOptionsMenu
 			'runSplitCharts', BOOL));
 
 		addOption(new Option('Show Note Statistics',
-			'Shows chart totals, rendered/skipped notes, cache time and streaming status during gameplay.',
+			'Shows rendered/skipped note counts, cache timing and streaming status at the bottom of gameplay. Memory usage is shown separately at the bottom edge of the FPS overlay.',
 			'showNoteStats', BOOL));
-
-		addOption(new Option('Gameplay Info Display',
-			'Shows notes-per-second in the FPS overlay. This is informational only.',
-			'infoDisplay', STRING, ['Off', 'NPS']));
 
 		// Popup controls ported from legacy ADR. Disabled graphics are not created.
 		addOption(new Option('Show Rating Pop-Up',

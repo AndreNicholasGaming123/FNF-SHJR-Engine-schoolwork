@@ -457,11 +457,11 @@ class LoadingState extends MusicBeatState
 		#if cpp
 		// Build large chart caches while the loading screen is active, not in PlayState.create().
 		chartReady = true;
-		if (adr.noteoptimiser.Playfield.hasPending())
+		if (adr.noteoptimiser.NoteOptimiser.hasPending())
 		{
 			chartReady = false;
 			sys.thread.Thread.create(() -> {
-				try adr.noteoptimiser.Playfield.buildPending() catch (e:Dynamic) trace('ADR editor chart prep failed: $e');
+				try adr.noteoptimiser.NoteOptimiser.buildPending() catch (e:Dynamic) trace('ADR editor chart prep failed: $e');
 				chartReady = true;
 			});
 		}
@@ -470,7 +470,7 @@ class LoadingState extends MusicBeatState
 			chartReady = false;
 			var path:String = Song.chartPath;
 			sys.thread.Thread.create(() -> {
-				try adr.noteoptimiser.Playfield.prepare(path) catch (e:Dynamic) trace('ADR chart prep failed: $e');
+				try adr.noteoptimiser.NoteOptimiser.prepare(path) catch (e:Dynamic) trace('ADR chart prep failed: $e');
 				chartReady = true;
 			});
 		}

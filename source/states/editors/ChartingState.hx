@@ -145,9 +145,9 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 	var chartEditorSave:FlxSave;
 	var mainBox:PsychUIBox;
-	var mainBoxPosition:FlxPoint = FlxPoint.get(920, 40);
+	var mainBoxPosition:FlxPoint = FlxPoint.get(820, 40);
 	var infoBox:PsychUIBox;
-	var infoBoxPosition:FlxPoint = FlxPoint.get(1000, 360);
+	var infoBoxPosition:FlxPoint = FlxPoint.get(1000, 470);
 	var upperBox:PsychUIBox;
 	
 	var camUI:FlxCamera;
@@ -230,7 +230,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	override function create()
 	{
 		#if cpp
-		adr.noteoptimiser.Playfield.giveBack(PlayState.SONG);
+		adr.noteoptimiser.NoteOptimiser.giveBack(PlayState.SONG);
 		#end
 		if(Difficulty.list.length < 1) Difficulty.resetList();
 		_keysPressedBuffer.resize(keysArray.length);
@@ -397,7 +397,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		infoBox.getTab('Information').menu.add(infoText);
 		add(infoBox);
 
-		mainBox = new PsychUIBox(mainBoxPosition.x, mainBoxPosition.y, 300, 280, ['Charting', 'Data', 'Events', 'Note', 'Section', 'Song', 'Performance']);
+		mainBox = new PsychUIBox(mainBoxPosition.x, mainBoxPosition.y, 440, 410, ['Chart', 'Data', 'Events', 'Note', 'Section', 'Song', 'Performance', 'Density', 'Spam']);
 		mainBox.selectedName = 'Song';
 		mainBox.scrollFactor.set();
 		mainBox.cameras = [camUI];
@@ -414,6 +414,9 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		// save data positions for the UI boxes
 		if(chartEditorSave.data.mainBoxPosition != null && chartEditorSave.data.mainBoxPosition.length > 1)
 			mainBox.setPosition(chartEditorSave.data.mainBoxPosition[0], chartEditorSave.data.mainBoxPosition[1]);
+		// Clamp old saved positions so the widened tool panel remains usable.
+		mainBox.x = FlxMath.bound(mainBox.x, 8, Math.max(8, FlxG.width - 448));
+		mainBox.y = FlxMath.bound(mainBox.y, 8, Math.max(8, FlxG.height - 430));
 		if(chartEditorSave.data.infoBoxPosition != null && chartEditorSave.data.infoBoxPosition.length > 1)
 			infoBox.setPosition(chartEditorSave.data.infoBoxPosition[0], chartEditorSave.data.infoBoxPosition[1]);
 
@@ -450,6 +453,8 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		addSectionTab();
 		addSongTab();
 		addPerformanceTab();
+		addDensityTab();
+		addSpamTab();
 		
 		////// for upper box
 		addFileTab();
@@ -694,6 +699,35 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var packedNoteSpacingStepper:PsychUINumericStepper;
 	var packedNoteLaneStepper:PsychUINumericStepper;
 	var packedStatusText:FlxText;
+
+	// ADR chart-editor tools, adapted to PsychUI and SHJR compact storage.
+	var autoScrollCheckBox:PsychUICheckBox;
+	var densityBucketMs:Int = 1;
+	var densityAlpha:Float = 1.0;
+	var densityRenderLimit:Int = 2048;
+	var densityOverlapPixels:Int = 2;
+	var densityShowNotes:Bool = true;
+	var densityShowEvents:Bool = true;
+	var densityBucketStepper:PsychUINumericStepper;
+	var densityAlphaStepper:PsychUINumericStepper;
+	var densityRenderLimitStepper:PsychUINumericStepper;
+	var densityOverlapStepper:PsychUINumericStepper;
+	var densityShowNotesCheckBox:PsychUICheckBox;
+	var densityShowEventsCheckBox:PsychUICheckBox;
+	var densityStatusText:FlxText;
+	var densityNoteCache:Map<Int, Map<Int, Array<MetaNote>>> = new Map();
+	var densityEventCache:Map<Int, Map<Int, Array<MetaNote>>> = new Map();
+
+	var spamModeCheckBox:PsychUICheckBox;
+	var spamCountStepper:PsychUINumericStepper;
+	var spamSpacingStepper:PsychUINumericStepper;
+	var spamMultiplierStepper:PsychUINumericStepper;
+	var spamLaneStepStepper:PsychUINumericStepper;
+	var stretchAmountStepper:PsychUINumericStepper;
+	var shiftStepsStepper:PsychUINumericStepper;
+	var duplicateAmountStepper:PsychUINumericStepper;
+	var pendingPackedLaneStep:Int = 0;
+	var pendingPackedTypeId:Int = -1;
 	var pendingPackedCount:Int64 = Int64.ofInt(0);
 	var pendingPackedGenerated:Int64 = Int64.ofInt(0);
 	var pendingPackedSection:Int = -1;
@@ -1455,6 +1489,8 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 							selectedNotes.push(noteAdded);
 							addUndoAction(ADD_NOTE, {notes: [noteAdded]});
+							if (spamModeCheckBox != null && spamModeCheckBox.checked)
+								queueClickSpam(strumTime, noteData, typeSelected);
 						}
 						else if(!lockedEvents)
 						{
@@ -1682,6 +1718,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 	function updateScrollY()
 	{
+		if (autoScrollCheckBox != null && !autoScrollCheckBox.checked) return;
 		var secStartTime:Null<Float> = cast cachedSectionTimes[curSec];
 		var secCrochet:Null<Float> = cast cachedSectionCrochets[curSec];
 		var secRows:Null<Float> = cast cachedSectionRow[curSec];
@@ -2246,88 +2283,91 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 	function softReloadNotes(onlyCurrent:Bool = false)
 	{
-		if(!onlyCurrent) behindRenderedNotes.clear();
+		if (!onlyCurrent) behindRenderedNotes.clear();
 		curRenderedNotes.clear();
 		for (preview in packedPreviewNotes.members) if (preview != null) preview.destroy();
 		packedPreviewNotes.clear();
 
+		var rendered:Int = 0;
+		var budget:Int = densityRenderLimit;
 		var minTime:Float = getMinNoteTime(curSec);
 		var maxTime:Float = getMaxNoteTime(curSec);
-		function curSecFilter(note:MetaNote)
-		{
-			return (note.strumTime >= minTime && note.strumTime < maxTime);
-		}
+		sectionFirstNoteID = lowerBoundMetaNote(cast notes, minTime);
+		sectionFirstEventID = lowerBoundMetaNote(cast events, minTime);
 
-		var firstNote:Bool = false;
-		var firstEvent:Bool = false;
-		sectionFirstNoteID = 0;
-		sectionFirstEventID = 0;
-		for (num => note in notes)
+		if (densityShowNotes && budget > 0)
 		{
-			if(note != null && curSecFilter(note))
+			var used:Int = renderDensityBuckets(curRenderedNotes, getDensityBuckets(cast notes, curSec), 1, budget, curSec);
+			rendered += used;
+			budget = Std.int(Math.max(0, budget - used));
+			var packedBudget:Int = Std.int(Math.min(2048, budget));
+			if (packedBudget > 0)
 			{
-				if(!firstNote) sectionFirstNoteID = num;
-				curRenderedNotes.add(note);
-				note.alpha = (note.strumTime >= Conductor.songPosition) ? 1 : 0.6;
-				if(note.hasSustain) note.updateSustainToZoom(cachedSectionCrochets[curSec] / 4, curZoom);
+				var remaining:Int = renderPackedPreviewSection(curSec, 1.0, packedBudget);
+				var packedUsed:Int = packedBudget - remaining;
+				rendered += packedUsed;
+				budget = Std.int(Math.max(0, budget - packedUsed));
 			}
 		}
 
-		// Draw a bounded, non-interactive sample from packed note buffers.
-		var packedPreviewBudget:Int = 2048;
-		if (showPreviousSection && curSec > 0 && packedPreviewBudget > 0)
-			packedPreviewBudget = renderPackedPreviewSection(curSec - 1, 0.4, packedPreviewBudget);
-		if (packedPreviewBudget > 0)
-			packedPreviewBudget = renderPackedPreviewSection(curSec, 1.0, packedPreviewBudget);
-		if (showNextSection && curSec < PlayState.SONG.notes.length - 1 && packedPreviewBudget > 0)
-			packedPreviewBudget = renderPackedPreviewSection(curSec + 1, 0.6, packedPreviewBudget);
-
-		if(SHOW_EVENT_COLUMN)
+		if (SHOW_EVENT_COLUMN && densityShowEvents && budget > 0)
 		{
-			for (num => event in events)
-			{
-				if(event != null && curSecFilter(event))
-				{
-					if(!firstEvent) sectionFirstEventID = num;
-					curRenderedNotes.add(event);
-					event.alpha = (event.strumTime >= Conductor.songPosition) ? 1 : 0.6;
-					event.eventText.visible = true;
-				}
-			}
+			var usedEvents:Int = renderDensityBuckets(curRenderedNotes, getDensityBuckets(cast events, curSec, true), 1, budget, curSec, true, true);
+			rendered += usedEvents;
+			budget = Std.int(Math.max(0, budget - usedEvents));
 		}
 
-		if(!onlyCurrent)
+		if (!onlyCurrent)
 		{
-			if(showPreviousSection || showNextSection)
+			if (showPreviousSection && curSec > 0 && budget > 0)
 			{
-				var prevMinTime:Float = getMinNoteTime(curSec-1);
-				var prevMaxTime:Float = getMaxNoteTime(curSec-1);
-				var nextMinTime:Float = getMinNoteTime(curSec+1);
-				var nextMaxTime:Float = getMaxNoteTime(curSec+1);
-				function otherSecFilter(note:MetaNote)
+				if (densityShowNotes)
 				{
-					return (prevGridBg.visible && (note.strumTime >= prevMinTime && note.strumTime < prevMaxTime)) ||
-						(nextGridBg.visible && (note.strumTime >= nextMinTime && note.strumTime < nextMaxTime));
-				}
-	
-				for(note in notes.filter(otherSecFilter))
-				{
-					behindRenderedNotes.add(note);
-					note.alpha = 0.4;
-					if(note.hasSustain) note.updateSustainToZoom(cachedSectionCrochets[curSec] / 4, curZoom);
-				}
-
-				if(SHOW_EVENT_COLUMN)
-				{
-					for(event in events.filter(otherSecFilter))
+					var usedPrev:Int = renderDensityBuckets(behindRenderedNotes, getDensityBuckets(cast notes, curSec - 1), 0.4, budget, curSec - 1);
+					rendered += usedPrev;
+					budget = Std.int(Math.max(0, budget - usedPrev));
+					var prevPackedBudget:Int = Std.int(Math.min(2048, budget));
+					if (prevPackedBudget > 0)
 					{
-						behindRenderedNotes.add(event);
-						event.alpha = 0.4;
-						event.eventText.visible = false;
+						var remPrev:Int = renderPackedPreviewSection(curSec - 1, 0.4, prevPackedBudget);
+					var usedPackedPrev:Int = prevPackedBudget - remPrev;
+						rendered += usedPackedPrev;
+						budget = Std.int(Math.max(0, budget - usedPackedPrev));
 					}
 				}
+				if (SHOW_EVENT_COLUMN && densityShowEvents && budget > 0)
+				{
+					var usedPrevEvents:Int = renderDensityBuckets(behindRenderedNotes, getDensityBuckets(cast events, curSec - 1, true), 0.4, budget, curSec - 1, true, false);
+					rendered += usedPrevEvents;
+					budget = Std.int(Math.max(0, budget - usedPrevEvents));
+				}
+			}
+			if (showNextSection && curSec < PlayState.SONG.notes.length - 1 && budget > 0)
+			{
+				if (densityShowNotes)
+				{
+					var usedNext:Int = renderDensityBuckets(behindRenderedNotes, getDensityBuckets(cast notes, curSec + 1), 0.6, budget, curSec + 1);
+					rendered += usedNext;
+					budget = Std.int(Math.max(0, budget - usedNext));
+					var nextPackedBudget:Int = Std.int(Math.min(2048, budget));
+					if (nextPackedBudget > 0)
+					{
+						var remNext:Int = renderPackedPreviewSection(curSec + 1, 0.6, nextPackedBudget);
+					var usedPackedNext:Int = nextPackedBudget - remNext;
+						rendered += usedPackedNext;
+						budget = Std.int(Math.max(0, budget - usedPackedNext));
+					}
+				}
+				if (SHOW_EVENT_COLUMN && densityShowEvents && budget > 0)
+				{
+					var usedNextEvents:Int = renderDensityBuckets(behindRenderedNotes, getDensityBuckets(cast events, curSec + 1, true), 0.6, budget, curSec + 1, true, false);
+					rendered += usedNextEvents;
+					budget = Std.int(Math.max(0, budget - usedNextEvents));
+				}
 			}
 		}
+		updateDensityStatus(rendered);
+		updatePackedStatus();
 	}
 
 	/** Render at most `budget` compact notes from one section. */
@@ -2358,7 +2398,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			if (time >= minTime && time < maxTime)
 			{
 				var preview:MetaNote = createNote(packed.getRow64(index), sectionIndex);
-				preview.alpha = time >= Conductor.songPosition ? alpha : alpha * 0.6;
+				preview.alpha = densityAlpha * (time >= Conductor.songPosition ? alpha : alpha * 0.6);
 				packedPreviewNotes.add(preview);
 				if (preview.hasSustain) preview.updateSustainToZoom(cachedSectionCrochets[sectionIndex] / 4, curZoom);
 				rendered++;
@@ -2377,7 +2417,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 				if (time >= minTime && time < maxTime)
 				{
 					var preview:MetaNote = createNote(packed.getRow64(index), sectionIndex);
-					preview.alpha = time >= Conductor.songPosition ? alpha : alpha * 0.6;
+					preview.alpha = densityAlpha * (time >= Conductor.songPosition ? alpha : alpha * 0.6);
 					packedPreviewNotes.add(preview);
 					if (preview.hasSustain) preview.updateSustainToZoom(cachedSectionCrochets[sectionIndex] / 4, curZoom);
 					rendered++;
@@ -2493,7 +2533,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var opponentMuteCheckBox:PsychUICheckBox;
 	function addChartingTab()
 	{
-		var tab_group = mainBox.getTab('Charting').menu;
+		var tab_group = mainBox.getTab('Chart').menu;
 		var objX = 10;
 		var objY = 10;
 
@@ -2511,8 +2551,10 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 		ignoreProgressCheckBox = new PsychUICheckBox(objX + 150, objY, 'Ignore Progress Warnings', 100, function() chartEditorSave.data.ignoreProgressWarns = ignoreProgressCheckBox.checked);
 		ignoreProgressCheckBox.checked = chartEditorSave.data.ignoreProgressWarns;
+		autoScrollCheckBox = new PsychUICheckBox(objX, objY + 25, 'Auto Scroll', 100);
+		autoScrollCheckBox.checked = true;
 
-		objY += 50;
+		objY += 70;
 		hitsoundPlayerStepper = new PsychUINumericStepper(objX, objY, 0.2, 0, 0, 1, 1);
 		hitsoundOpponentStepper = new PsychUINumericStepper(objX + 100, objY, 0.2, 0, 0, 1, 1);
 		metronomeStepper = new PsychUINumericStepper(objX + 200, objY, 0.2, 0, 0, 1, 1);
@@ -2533,6 +2575,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		tab_group.add(playbackSlider);
 		tab_group.add(mouseSnapCheckBox);
 		tab_group.add(ignoreProgressCheckBox);
+		tab_group.add(autoScrollCheckBox);
 
 		tab_group.add(new FlxText(hitsoundPlayerStepper.x, hitsoundPlayerStepper.y - 15, 100, 'Hitsound (Player):'));
 		tab_group.add(new FlxText(hitsoundOpponentStepper.x, hitsoundOpponentStepper.y - 15, 100, 'Hitsound (Opp.):'));
@@ -3505,11 +3548,479 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		updatePackedStatus();
 	}
 
+	function addDensityTab():Void
+	{
+		var menu = mainBox.getTab('Density').menu;
+		var x:Float = 10;
+		var y:Float = 10;
+		var intro:FlxText = new FlxText(x, y, 410,
+			'Preview controls from ADR. These settings only affect editor rendering; they do not remove or alter chart notes.');
+		intro.size = 10;
+		intro.wordWrap = true;
+		menu.add(intro);
+
+		y += 42;
+		menu.add(new FlxText(x, y, 150, 'Note density bucket (ms):'));
+		densityBucketStepper = new PsychUINumericStepper(x + 175, y - 3, 1, densityBucketMs, 1, 32768, 0, 110);
+		densityBucketStepper.onValueChange = function() {
+			densityBucketMs = Std.int(FlxMath.bound(densityBucketStepper.value, 1, 32768));
+			invalidateDensityCache();
+			softReloadNotes();
+		};
+		menu.add(densityBucketStepper);
+
+		y += 34;
+		menu.add(new FlxText(x, y, 150, 'Note transparency:'));
+		densityAlphaStepper = new PsychUINumericStepper(x + 175, y - 3, 0.1, densityAlpha, 0, 1, 2, 110);
+		densityAlphaStepper.onValueChange = function() {
+			densityAlpha = FlxMath.bound(densityAlphaStepper.value, 0, 1);
+			softReloadNotes();
+		};
+		menu.add(densityAlphaStepper);
+
+		y += 38;
+		densityShowNotesCheckBox = new PsychUICheckBox(x, y, 'Show Notes', 110, function() {
+			densityShowNotes = densityShowNotesCheckBox.checked;
+			softReloadNotes();
+		});
+		densityShowNotesCheckBox.checked = true;
+		densityShowEventsCheckBox = new PsychUICheckBox(x + 155, y, 'Show Events', 110, function() {
+			densityShowEvents = densityShowEventsCheckBox.checked;
+			softReloadNotes();
+		});
+		densityShowEventsCheckBox.checked = true;
+		menu.add(densityShowNotesCheckBox);
+		menu.add(densityShowEventsCheckBox);
+
+		y += 34;
+		menu.add(new FlxText(x, y, 150, 'Maximum rendered heads:'));
+		densityRenderLimitStepper = new PsychUINumericStepper(x + 175, y - 3, 128, densityRenderLimit, 128, 8192, 0, 110);
+		densityRenderLimitStepper.onValueChange = function() {
+			densityRenderLimit = Std.int(FlxMath.bound(densityRenderLimitStepper.value, 128, 8192));
+			softReloadNotes();
+		};
+		menu.add(densityRenderLimitStepper);
+
+		y += 34;
+		menu.add(new FlxText(x, y, 150, 'Overlap threshold (px):'));
+		densityOverlapStepper = new PsychUINumericStepper(x + 175, y - 3, 1, densityOverlapPixels, 1, 20, 0, 110);
+		menu.add(densityOverlapStepper);
+
+		y += 36;
+		var resetButton:PsychUIButton = new PsychUIButton(x, y, 'Reset Density Cache', function() {
+			invalidateDensityCache();
+			softReloadNotes();
+		}, 190);
+		resetButton.text.alignment = CENTER;
+		var removeButton:PsychUIButton = new PsychUIButton(x + 200, y, 'Remove Overlaps', removeOverlappedNotes, 200);
+		removeButton.normalStyle.bgColor = FlxColor.RED;
+		removeButton.text.alignment = CENTER;
+		menu.add(resetButton);
+		menu.add(removeButton);
+
+		y += 34;
+		densityStatusText = new FlxText(x, y, 410, 'Rendered heads: 0');
+		densityStatusText.size = 10;
+		menu.add(densityStatusText);
+	}
+
+	function addSpamTab():Void
+	{
+		var menu = mainBox.getTab('Spam').menu;
+		var x:Float = 10;
+		var y:Float = 10;
+		var intro:FlxText = new FlxText(x, y, 410,
+			'ADR EZ Spam Mode, adapted for NoteOptimiser: one normal click note is placed, then additional notes are streamed into compact storage in bounded batches.');
+		intro.size = 10;
+		intro.wordWrap = true;
+		menu.add(intro);
+
+		y += 44;
+		spamModeCheckBox = new PsychUICheckBox(x, y, 'Enable EZ Spam Mode (grid click)', 250);
+		spamModeCheckBox.checked = false;
+		menu.add(spamModeCheckBox);
+
+		y += 32;
+		menu.add(new FlxText(x, y, 150, 'Additional notes per click:'));
+		spamCountStepper = new PsychUINumericStepper(x + 175, y - 3, 1000, 1000, 1, 5000000000.0, 0, 110);
+		menu.add(spamCountStepper);
+
+		y += 34;
+		menu.add(new FlxText(x, y, 150, 'Spacing (ms):'));
+		spamSpacingStepper = new PsychUINumericStepper(x + 175, y - 3, 1, 25, 0.1, 100000, 1, 110);
+		menu.add(spamSpacingStepper);
+
+		y += 34;
+		menu.add(new FlxText(x, y, 150, 'Count multiplier:'));
+		spamMultiplierStepper = new PsychUINumericStepper(x + 175, y - 3, 1, 1, 0.01, 1024, 2, 110);
+		menu.add(spamMultiplierStepper);
+
+		y += 34;
+		menu.add(new FlxText(x, y, 150, 'Lane step (-7 to 7):'));
+		spamLaneStepStepper = new PsychUINumericStepper(x + 175, y - 3, 1, 0, -7, 7, 0, 110);
+		menu.add(spamLaneStepStepper);
+
+		y += 36;
+		var cancelButton:PsychUIButton = new PsychUIButton(x, y, 'Cancel Pending Spam', cancelPackedGeneration, 190);
+		cancelButton.normalStyle.bgColor = FlxColor.RED;
+		cancelButton.text.alignment = CENTER;
+		menu.add(cancelButton);
+
+		y += 44;
+		menu.add(new FlxText(x, y, 410, 'Section tools (normal notes and bounded packed charts)'));
+		y += 22;
+		menu.add(new FlxText(x, y, 95, 'Stretch:'));
+		stretchAmountStepper = new PsychUINumericStepper(x + 100, y - 3, 0.25, 1, 0.01, 8192, 2, 90);
+		menu.add(stretchAmountStepper);
+		var stretchButton:PsychUIButton = new PsychUIButton(x + 200, y - 3, 'Apply Stretch', stretchCurrentSection, 120);
+		stretchButton.text.alignment = CENTER;
+		menu.add(stretchButton);
+
+		y += 32;
+		menu.add(new FlxText(x, y, 95, 'Shift steps:'));
+		shiftStepsStepper = new PsychUINumericStepper(x + 100, y - 3, 1, 1, -8192, 8192, 0, 90);
+		menu.add(shiftStepsStepper);
+		var shiftButton:PsychUIButton = new PsychUIButton(x + 200, y - 3, 'Apply Shift', shiftCurrentSection, 120);
+		shiftButton.text.alignment = CENTER;
+		menu.add(shiftButton);
+
+		y += 32;
+		menu.add(new FlxText(x, y, 95, 'Duplicates:'));
+		duplicateAmountStepper = new PsychUINumericStepper(x + 100, y - 3, 1, 1, 0, 32, 0, 90);
+		menu.add(duplicateAmountStepper);
+		var duplicateButton:PsychUIButton = new PsychUIButton(x + 200, y - 3, 'Duplicate', duplicateCurrentSection, 120);
+		duplicateButton.text.alignment = CENTER;
+		menu.add(duplicateButton);
+	}
+
+	function cancelPackedGeneration():Void
+	{
+		if (pendingPackedCount <= Int64.ofInt(0)) return;
+		var remaining:Int64 = pendingPackedCount;
+		pendingPackedCount = Int64.ofInt(0);
+		pendingPackedGenerated = Int64.ofInt(0);
+		pendingPackedSection = -1;
+		pendingPackedLaneStep = 0;
+		pendingPackedTypeId = -1;
+		updatePackedStatus();
+		showOutput('Cancelled compact generation; ' + Int64.toStr(remaining) + ' notes were not generated. Existing notes were kept.');
+	}
+
+	function invalidateDensityCache(?sectionIndex:Int = -1):Void
+	{
+		if (sectionIndex < 0)
+		{
+			densityNoteCache = new Map();
+			densityEventCache = new Map();
+		}
+		else
+		{
+			densityNoteCache.remove(sectionIndex);
+			densityEventCache.remove(sectionIndex);
+		}
+	}
+
+	function lowerBoundMetaNote(source:Array<Dynamic>, time:Float):Int
+	{
+		var low:Int = 0;
+		var high:Int = source.length;
+		while (low < high)
+		{
+			var middle:Int = low + Std.int((high - low) / 2);
+			if (source[middle] != null && source[middle].strumTime < time) low = middle + 1;
+			else high = middle;
+		}
+		return low;
+	}
+
+	function buildDensityBuckets(source:Array<Dynamic>, sectionIndex:Int, isEvent:Bool = false):Map<Int, Array<MetaNote>>
+	{
+		var buckets:Map<Int, Array<MetaNote>> = new Map();
+		if (sectionIndex < 0 || sectionIndex >= PlayState.SONG.notes.length) return buckets;
+		var minTime:Float = getMinNoteTime(sectionIndex);
+		var maxTime:Float = getMaxNoteTime(sectionIndex);
+		var bucketSize:Float = Math.max(1, densityBucketMs);
+		var lanesByBucket:Map<Int, Map<Int, Bool>> = new Map();
+		var index:Int = lowerBoundMetaNote(source, minTime);
+		while (index < source.length)
+		{
+			var note:MetaNote = cast source[index];
+			if (note == null) { index++; continue; }
+			if (note.strumTime >= maxTime) break;
+			var bucket:Int = Std.int(Math.floor(note.strumTime / bucketSize));
+			if (!buckets.exists(bucket)) buckets.set(bucket, []);
+			if (!isEvent)
+			{
+				var lane:Int = note.songData != null && note.songData.length > 1 ? Std.int(note.songData[1]) : note.chartNoteData;
+				if (!lanesByBucket.exists(bucket)) lanesByBucket.set(bucket, new Map<Int, Bool>());
+				var laneSet:Map<Int, Bool> = lanesByBucket.get(bucket);
+				if (laneSet.exists(lane)) { index++; continue; }
+				laneSet.set(lane, true);
+			}
+			buckets.get(bucket).push(note);
+			index++;
+		}
+		return buckets;
+	}
+
+	function getDensityBuckets(source:Array<Dynamic>, sectionIndex:Int, isEvent:Bool = false):Map<Int, Array<MetaNote>>
+	{
+		var cache:Map<Int, Map<Int, Array<MetaNote>>> = isEvent ? densityEventCache : densityNoteCache;
+		if (!cache.exists(sectionIndex)) cache.set(sectionIndex, buildDensityBuckets(source, sectionIndex, isEvent));
+		return cache.get(sectionIndex);
+	}
+
+	function renderDensityBuckets(target:FlxTypedGroup<MetaNote>, buckets:Map<Int, Array<MetaNote>>, alpha:Float,
+		budget:Int, sectionIndex:Int, isEvent:Bool = false, showEventText:Bool = false):Int
+	{
+		if (budget <= 0 || buckets == null) return 0;
+		var keys:Array<Int> = [];
+		for (key in buckets.keys()) keys.push(key);
+		keys.sort(function(a:Int, b:Int):Int return a < b ? -1 : (a > b ? 1 : 0));
+		var rendered:Int = 0;
+		for (key in keys)
+		{
+			var bucket:Array<MetaNote> = buckets.get(key);
+			if (bucket == null) continue;
+			var lanesInBucket:Map<Int, Bool> = new Map();
+			for (note in bucket)
+			{
+				if (rendered >= budget) break;
+				if (note == null || note.isEvent != isEvent) continue;
+				if (!isEvent)
+				{
+					var lane:Int = note.songData != null && note.songData.length > 1 ? Std.int(note.songData[1]) : note.chartNoteData;
+					if (lanesInBucket.exists(lane)) continue;
+					lanesInBucket.set(lane, true);
+				}
+				target.add(note);
+				note.alpha = alpha * densityAlpha * ((note.strumTime >= Conductor.songPosition) ? 1 : 0.6);
+				if (note.hasSustain && sectionIndex >= 0 && sectionIndex < cachedSectionCrochets.length)
+					note.updateSustainToZoom(cachedSectionCrochets[sectionIndex] / 4, curZoom);
+				if (note.isEvent)
+					(cast(note, EventMetaNote)).eventText.visible = showEventText;
+				rendered++;
+			}
+			if (rendered >= budget) break;
+		}
+		return rendered;
+	}
+
+	function updateDensityStatus(rendered:Int):Void
+	{
+		if (densityStatusText == null) return;
+		densityStatusText.text = 'Rendered heads: ' + rendered + ' / ' + densityRenderLimit
+			+ '\nBucket: ' + densityBucketMs + ' ms'
+			+ '\nPacked note preview: 2,048 max';
+	}
+
+	function captureSectionNoteSnapshots(sectionIndex:Int):Array<MetaNote>
+	{
+		var snapshots:Array<MetaNote> = [];
+		var minTime:Float = getMinNoteTime(sectionIndex);
+		var maxTime:Float = getMaxNoteTime(sectionIndex);
+		for (note in notes)
+			if (note != null && !note.isEvent && note.strumTime >= minTime && note.strumTime < maxTime)
+				snapshots.push(createNote(makeNoteDataCopy(note.songData, false), sectionIndex));
+		return snapshots;
+	}
+
+	function clonePackedBuffer(source:PackedNoteBuffer):PackedNoteBuffer
+	{
+		if (source == null) return null;
+		if (source.length64 > Int64.ofInt(200000)) return null;
+		var copy:PackedNoteBuffer = new PackedNoteBuffer();
+		var index:Int64 = Int64.ofInt(0);
+		while (index < source.length64)
+		{
+			var before:Int64 = copy.length64;
+			copy.appendRow(source.getRow64(index));
+			if (copy.length64 == before) return null;
+			index += Int64.ofInt(1);
+		}
+		return copy;
+	}
+
+	function restorePackedEditorSection(sectionIndex:Int, snapshot:PackedNoteBuffer):Void
+	{
+		if (snapshot == null || snapshot.length64 <= Int64.ofInt(0))
+		{
+			var old:PackedNoteBuffer = getPackedEditorSection(sectionIndex);
+			if (old != null) old.clear();
+			packedEditorSections.remove(sectionIndex);
+		}
+		else
+		{
+			var restored:PackedNoteBuffer = clonePackedBuffer(snapshot);
+			if (restored != null) packedEditorSections.set(sectionIndex, restored);
+		}
+		updatePackedStatus();
+		softReloadNotes();
+	}
+
+	function stretchCurrentSection():Void
+	{
+		if (pendingPackedCount > Int64.ofInt(0) && pendingPackedSection == curSec)
+		{ showOutput('Wait for or cancel generation before changing this section.', true); return; }
+		var factor:Float = stretchAmountStepper == null ? 1 : Math.max(0.01, stretchAmountStepper.value);
+		var packed:PackedNoteBuffer = getPackedEditorSection(curSec);
+		var packedBefore:PackedNoteBuffer = null;
+		if (packed != null && packed.length64 > Int64.ofInt(0))
+		{
+			packedBefore = clonePackedBuffer(packed);
+			if (packedBefore == null) { showOutput('Packed section is over 200,000 notes; stretch it after exporting/materializing it in smaller sections.', true); return; }
+		}
+		var minTime:Float = cachedSectionTimes[curSec];
+		var originals:Array<MetaNote> = captureSectionNoteSnapshots(curSec);
+		var moved:Array<MetaNote> = [];
+		for (note in notes)
+		{
+			if (note == null || note.isEvent || note.strumTime < minTime || note.strumTime >= cachedSectionTimes[curSec + 1]) continue;
+			note.setStrumTime(Math.max(minTime, minTime + (note.strumTime - minTime) * factor));
+			note.setSustainLength(note.sustainLength * factor, cachedSectionCrochets[curSec] / 4, curZoom);
+			positionNoteYOnTime(note, curSec);
+			moved.push(note);
+		}
+		if (packed != null) packed.stretchFrom(minTime, minTime, factor);
+		var packedAfter:PackedNoteBuffer = packedBefore == null ? null : clonePackedBuffer(packed);
+		if (packedBefore != null && packedAfter == null) { showOutput('Could not snapshot transformed packed data for undo.', true); return; }
+		if (originals.length > 0 || packedBefore != null)
+			addUndoAction(MOVE_NOTE, {originalNotes: originals, originalEvents: [], movedNotes: moved, movedEvents: [], packedSection: curSec, packedBefore: packedBefore, packedAfter: packedAfter});
+		notes.sort(PlayState.sortByTime);
+		updateChartData();
+		softReloadNotes();
+		showOutput('Stretched section ' + (curSec + 1) + '.');
+	}
+
+	function shiftCurrentSection():Void
+	{
+		if (pendingPackedCount > Int64.ofInt(0) && pendingPackedSection == curSec)
+		{ showOutput('Wait for or cancel generation before changing this section.', true); return; }
+		var delta:Float = (shiftStepsStepper == null ? 1 : shiftStepsStepper.value) * Conductor.stepCrochet;
+		var packed:PackedNoteBuffer = getPackedEditorSection(curSec);
+		var packedBefore:PackedNoteBuffer = null;
+		if (packed != null && packed.length64 > Int64.ofInt(0))
+		{
+			packedBefore = clonePackedBuffer(packed);
+			if (packedBefore == null) { showOutput('Packed section is over 200,000 notes; shift it after exporting/materializing it in smaller sections.', true); return; }
+		}
+		var minTime:Float = cachedSectionTimes[curSec];
+		var originals:Array<MetaNote> = captureSectionNoteSnapshots(curSec);
+		var moved:Array<MetaNote> = [];
+		for (note in notes)
+		{
+			if (note == null || note.isEvent || note.strumTime < minTime || note.strumTime >= cachedSectionTimes[curSec + 1]) continue;
+			note.setStrumTime(Math.max(0, note.strumTime + delta));
+			positionNoteYOnTime(note, curSec);
+			moved.push(note);
+		}
+		if (packed != null) packed.shiftTimes(delta);
+		var packedAfter:PackedNoteBuffer = packedBefore == null ? null : clonePackedBuffer(packed);
+		if (packedBefore != null && packedAfter == null) { showOutput('Could not snapshot shifted packed data for undo.', true); return; }
+		if (originals.length > 0 || packedBefore != null)
+			addUndoAction(MOVE_NOTE, {originalNotes: originals, originalEvents: [], movedNotes: moved, movedEvents: [], packedSection: curSec, packedBefore: packedBefore, packedAfter: packedAfter});
+		notes.sort(PlayState.sortByTime);
+		updateChartData();
+		softReloadNotes();
+		showOutput('Shifted notes in section ' + (curSec + 1) + '.');
+	}
+
+	function duplicateCurrentSection():Void
+	{
+		if (pendingPackedCount > Int64.ofInt(0) && pendingPackedSection == curSec)
+		{ showOutput('Wait for or cancel generation before duplicating this section.', true); return; }
+		var duplicates:Int = duplicateAmountStepper == null ? 0 : Std.int(FlxMath.bound(duplicateAmountStepper.value, 0, 32));
+		if (duplicates <= 0) { showOutput('Set Duplicates to at least 1.', true); return; }
+		var minTime:Float = cachedSectionTimes[curSec];
+		var maxTime:Float = cachedSectionTimes[curSec + 1];
+		var originals:Array<MetaNote> = [];
+		for (note in notes)
+			if (note != null && !note.isEvent && note.strumTime >= minTime && note.strumTime < maxTime)
+				originals.push(note);
+		var packed:PackedNoteBuffer = getPackedEditorSection(curSec);
+		var packedRows:Int64 = packed == null ? Int64.ofInt(0) : packed.length64;
+		if (packedRows * Int64.ofInt(duplicates) > Int64.ofInt(200000)
+			|| originals.length * duplicates > 200000)
+		{ showOutput('This duplicate would add over 200,000 rows. Split the operation into smaller batches.', true); return; }
+		var pushed:Array<MetaNote> = [];
+		var shift:Float = (shiftStepsStepper == null ? 1 : shiftStepsStepper.value) * Conductor.stepCrochet;
+		for (repeatIndex in 1...(duplicates + 1))
+		{
+			for (note in originals)
+			{
+				var row:Array<Dynamic> = makeNoteDataCopy(note.songData, false);
+				row[0] = row[0] + shift * repeatIndex;
+				var created:MetaNote = createNote(row, curSec);
+				notes.push(created);
+				pushed.push(created);
+			}
+		}
+		var packedCopy:PackedNoteBuffer = null;
+		var packedBaseLength:Int64 = packed == null ? Int64.ofInt(0) : packed.length64;
+		if (packed != null && packed.length64 > Int64.ofInt(0))
+		{
+			packedCopy = new PackedNoteBuffer();
+			var originalLength:Int64 = packed.length64;
+			var repeatIndex:Int = 1;
+			while (repeatIndex <= duplicates)
+			{
+				var index:Int64 = Int64.ofInt(0);
+				while (index < originalLength)
+				{
+					var row:Array<Dynamic> = packed.getRow64(index);
+					row[0] = row[0] + shift * repeatIndex;
+					packed.appendRow(row);
+					packedCopy.appendRow(row);
+					index += Int64.ofInt(1);
+				}
+				repeatIndex++;
+			}
+		}
+		if (pushed.length > 0) addUndoAction(ADD_NOTE, {notes: pushed, events: []});
+		if (packedCopy != null && packedCopy.length64 > Int64.ofInt(0))
+			addUndoAction(ADD_NOTE, {notes: [], events: [], packedSection: curSec, packedRows: packedCopy, packedBaseLength: packedBaseLength});
+		notes.sort(PlayState.sortByTime);
+		updateChartData();
+		softReloadNotes();
+		showOutput('Duplicated section ' + (curSec + 1) + ' ' + duplicates + ' time(s).');
+	}
+
+	function removeOverlappedNotes():Void
+	{
+		var thresholdMs:Float = Math.max(1, densityOverlapStepper == null ? densityOverlapPixels : densityOverlapStepper.value)
+			/ GRID_SIZE * (Conductor.stepCrochet / Math.max(0.01, curZoom));
+		var lastByLane:Map<Int, Float> = new Map();
+		var removeNotes:Array<MetaNote> = [];
+		var sectionStart:Float = getMinNoteTime(curSec);
+		var sectionEnd:Float = getMaxNoteTime(curSec);
+		for (note in notes)
+		{
+			if (note == null || note.isEvent || note.songData == null || note.songData.length < 2
+				|| note.strumTime < sectionStart || note.strumTime >= sectionEnd) continue;
+			var lane:Int = Std.int(note.songData[1]);
+			var previous:Null<Float> = lastByLane.get(lane);
+			if (previous != null && note.strumTime - previous < thresholdMs) removeNotes.push(note);
+			else lastByLane.set(lane, note.strumTime);
+		}
+		if (removeNotes.length == 0) { showOutput('No overlapping standard notes found. Compact packed notes were left unchanged.'); return; }
+		for (note in removeNotes)
+		{
+			notes.remove(note);
+			selectedNotes.remove(note);
+		}
+		addUndoAction(DELETE_NOTE, {notes: removeNotes, events: []});
+		updateChartData();
+		softReloadNotes();
+		showOutput('Removed ' + removeNotes.length + ' overlapping standard notes. Compact notes were left unchanged; use Undo to restore.');
+	}
+
 	function clearAllPackedEditorData():Void
 	{
 		pendingPackedCount = Int64.ofInt(0);
 		pendingPackedGenerated = Int64.ofInt(0);
 		pendingPackedSection = -1;
+		pendingPackedLaneStep = 0;
+		pendingPackedTypeId = -1;
 		for (sectionIndex in packedEditorSections.keys())
 		{
 			var packed:PackedNoteBuffer = packedEditorSections.get(sectionIndex);
@@ -3556,6 +4067,33 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			+ (pendingPackedCount > Int64.ofInt(0) ? '\nGenerating: ' + Int64.toStr(pendingPackedCount) + ' remaining' : '');
 	}
 
+	function queueClickSpam(baseTime:Float, baseLane:Int, noteType:String):Void
+	{
+		if (pendingPackedCount > Int64.ofInt(0))
+			{ showOutput('A compact generation batch is already running; this click was not spam-expanded.', true); return; }
+		var multiplier:Float = spamMultiplierStepper == null ? 1 : Math.max(0.01, spamMultiplierStepper.value);
+		var requestFloat:Float = Math.floor(Math.max(1, spamCountStepper.value) * multiplier);
+		requestFloat = Math.min(requestFloat, 5000000000.0);
+		var requested:Int64 = Int64.fromFloat(requestFloat);
+		var maxTotal:Int64 = Int64.parseString('5000000000');
+		var currentTotal:Int64 = Int64.ofInt(notes.length) + getPackedEditorNoteCount();
+		var remaining:Int64 = maxTotal - currentTotal;
+		if (remaining <= Int64.ofInt(0)) { showOutput('The chart reached the 5,000,000,000-note storage limit.', true); return; }
+		if (requested > remaining) requested = remaining;
+		if (requested <= Int64.ofInt(0)) return;
+		var packed:PackedNoteBuffer = getPackedEditorSection(curSec, true);
+		pendingPackedCount = requested;
+		pendingPackedGenerated = Int64.ofInt(0);
+		pendingPackedSection = curSec;
+		pendingPackedTime = baseTime;
+		pendingPackedSpacing = Math.max(0.1, spamSpacingStepper == null ? 25 : spamSpacingStepper.value);
+		pendingPackedLane = baseLane;
+		pendingPackedLaneStep = spamLaneStepStepper == null ? 0 : Std.int(FlxMath.bound(Math.floor(spamLaneStepStepper.value), -7, 7));
+		pendingPackedTypeId = noteType != null && noteType.length > 0 ? packed.internTypeValue(noteType) : -1;
+		updatePackedStatus();
+		showOutput('EZ Spam queued ' + Int64.toStr(requested) + ' compact notes after the clicked note.');
+	}
+
 	function startPackedGeneration():Void
 	{
 		if (pendingPackedCount > Int64.ofInt(0)) return;
@@ -3575,6 +4113,8 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		pendingPackedSection = Std.int(FlxMath.bound(curSec, 0, PlayState.SONG.notes.length - 1));
 		pendingPackedSpacing = Math.max(0.1, packedNoteSpacingStepper.value);
 		pendingPackedLane = Std.int(FlxMath.bound(Math.floor(packedNoteLaneStepper.value), 0, 7));
+		pendingPackedLaneStep = 0;
+		pendingPackedTypeId = -1;
 		var sectionStart:Float = pendingPackedSection < cachedSectionTimes.length ? cachedSectionTimes[pendingPackedSection] : 0;
 		pendingPackedTime = sectionStart - pendingPackedSpacing;
 		getPackedEditorSection(pendingPackedSection, true);
@@ -3589,29 +4129,36 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			pendingPackedCount = Int64.ofInt(0);
 			pendingPackedGenerated = Int64.ofInt(0);
 			pendingPackedSection = -1;
+			pendingPackedLaneStep = 0;
+			pendingPackedTypeId = -1;
 			updatePackedStatus();
 			return;
 		}
 		var packed:PackedNoteBuffer = getPackedEditorSection(pendingPackedSection, true);
 		var batch:Int = pendingPackedCount > Int64.ofInt(16384) ? 16384 : Int64.toInt(pendingPackedCount);
 		var appended:Int = packed.appendGeneratedBatch(batch, pendingPackedTime, pendingPackedLane,
-			pendingPackedSpacing, 0, 0, -1);
+			pendingPackedSpacing, pendingPackedLaneStep, 0, pendingPackedTypeId);
 		if (appended <= 0)
 		{
 			showOutput('Compact note generation stopped: the buffer could not reserve more memory. Generated before stopping: ' + Int64.toStr(pendingPackedGenerated) + '.', true);
 			pendingPackedCount = Int64.ofInt(0);
 			pendingPackedSection = -1;
 			pendingPackedGenerated = Int64.ofInt(0);
+			pendingPackedLaneStep = 0;
+			pendingPackedTypeId = -1;
 		}
 		else
 		{
 			pendingPackedTime = packed.getLastWrittenTime();
+			pendingPackedLane = packed.getLastWrittenLane();
 			pendingPackedCount -= Int64.ofInt(appended);
 			pendingPackedGenerated += Int64.ofInt(appended);
 			if (pendingPackedCount <= Int64.ofInt(0))
 			{
 				pendingPackedCount = Int64.ofInt(0);
 				pendingPackedSection = -1;
+				pendingPackedLaneStep = 0;
+				pendingPackedTypeId = -1;
 				showOutput('Generated ' + Int64.toStr(pendingPackedGenerated) + ' compact notes. Total packed notes: ' + Int64.toStr(getPackedEditorNoteCount()) + '.');
 				pendingPackedGenerated = Int64.ofInt(0);
 				softReloadNotes();
@@ -3627,6 +4174,8 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			pendingPackedCount = Int64.ofInt(0);
 			pendingPackedGenerated = Int64.ofInt(0);
 			pendingPackedSection = -1;
+			pendingPackedLaneStep = 0;
+			pendingPackedTypeId = -1;
 		}
 		var packed:PackedNoteBuffer = getPackedEditorSection(curSec);
 		if (packed != null) { packed.clear(); packedEditorSections.remove(curSec); }
@@ -3640,6 +4189,8 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		pendingPackedCount = Int64.ofInt(0);
 		pendingPackedGenerated = Int64.ofInt(0);
 		pendingPackedSection = -1;
+		pendingPackedLaneStep = 0;
+		pendingPackedTypeId = -1;
 		for (sectionIndex in packedEditorSections.keys())
 		{
 			var packed:PackedNoteBuffer = packedEditorSections.get(sectionIndex);
@@ -5085,6 +5636,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 	function updateChartData()
 	{
+		invalidateDensityCache();
 		for (secNum => section in PlayState.SONG.notes)
 			PlayState.SONG.notes[secNum].sectionNotes = [];
 
@@ -5376,7 +5928,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		#if cpp
 		if (hasPackedEditorNotes())
 		{
-			adr.noteoptimiser.Playfield.fromEditor(PlayState.SONG, function(builder)
+			adr.noteoptimiser.NoteOptimiser.fromEditor(PlayState.SONG, function(builder)
 			{
 				for (sectionIndex in packedEditorSections.keys())
 				{
@@ -5393,7 +5945,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 				}
 			});
 		}
-		else adr.noteoptimiser.Playfield.fromEditor(PlayState.SONG);
+		else adr.noteoptimiser.NoteOptimiser.fromEditor(PlayState.SONG);
 		#end
 		StageData.loadDirectory(PlayState.SONG);
 		LoadingState.loadAndSwitchState(new PlayState());
@@ -5532,6 +6084,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 					note.destroy();
 		}
 
+		if (action != SELECT_NOTE) invalidateDensityCache();
 		//trace('pushed action: $action');
 		if(currentUndo > 0) undoActions = undoActions.slice(currentUndo);
 		currentUndo = 0;
@@ -5557,6 +6110,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 	function undo()
 	{
+		invalidateDensityCache();
 		if(isMovingNotes || currentUndo >= undoActions.length)
 		{
 			FlxG.sound.play(Paths.sound('cancelMenu'), 0.4);
@@ -5568,6 +6122,13 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		{
 			case ADD_NOTE:
 				actionRemoveNotes(action.data.notes, action.data.events);
+				if (Reflect.hasField(action.data, 'packedRows'))
+				{
+					var target:PackedNoteBuffer = getPackedEditorSection(action.data.packedSection);
+					if (target != null) target.truncateTo(action.data.packedBaseLength);
+					updatePackedStatus();
+					softReloadNotes();
+				}
 
 			case DELETE_NOTE:
 				actionPushNotes(action.data.notes, action.data.events);
@@ -5575,6 +6136,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			case MOVE_NOTE:
 				actionRemoveNotes(action.data.movedNotes, action.data.movedEvents);
 				actionPushNotes(action.data.originalNotes, action.data.originalEvents);
+				if (Reflect.hasField(action.data, 'packedBefore')) restorePackedEditorSection(action.data.packedSection, action.data.packedBefore);
 				onSelectNote();
 
 			case SELECT_NOTE:
@@ -5589,6 +6151,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	}
 	function redo()
 	{
+		invalidateDensityCache();
 		if(isMovingNotes || currentUndo < 1)
 		{
 			FlxG.sound.play(Paths.sound('cancelMenu'), 0.4);
@@ -5601,6 +6164,19 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		{
 			case ADD_NOTE:
 				actionPushNotes(action.data.notes, action.data.events);
+				if (Reflect.hasField(action.data, 'packedRows'))
+				{
+					var target:PackedNoteBuffer = getPackedEditorSection(action.data.packedSection, true);
+					var source:PackedNoteBuffer = cast action.data.packedRows;
+					var packedIndex:Int64 = Int64.ofInt(0);
+					while (packedIndex < source.length64)
+					{
+						target.appendRow(source.getRow64(packedIndex));
+						packedIndex += Int64.ofInt(1);
+					}
+					updatePackedStatus();
+					softReloadNotes();
+				}
 
 			case DELETE_NOTE:
 				actionRemoveNotes(action.data.notes, action.data.events);
@@ -5608,6 +6184,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			case MOVE_NOTE:
 				actionRemoveNotes(action.data.originalNotes, action.data.originalEvents);
 				actionPushNotes(action.data.movedNotes, action.data.movedEvents);
+				if (Reflect.hasField(action.data, 'packedAfter')) restorePackedEditorSection(action.data.packedSection, action.data.packedAfter);
 				onSelectNote();
 
 			case SELECT_NOTE:
