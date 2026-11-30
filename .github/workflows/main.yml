@@ -1,3 +1,4 @@
+
 # Build Psych Engine for Linux and Windows.
 
 name: Build
@@ -41,16 +42,21 @@ jobs:
         run: |
           haxelib install flixel 5.6.1
           haxelib install flixel-addons 3.2.2
+          haxelib install flixel-ui 2.6.5
           haxelib install tjson 1.4.0
 
           haxelib set flixel 5.6.1
           haxelib set flixel-addons 3.2.2
+          haxelib set flixel-ui 2.6.5
 
           echo "Installed Haxe libraries:"
           haxelib list
 
           echo "Checking Flixel Addons path:"
           haxelib path flixel-addons
+
+          echo "Checking Flixel UI path:"
+          haxelib path flixel-ui
 
       - name: Skip SScript setup mode
         run: echo 'oy9:showMacroty8:loopCosti25y10:includeAllfg' >> "$HOME/settings.cocoa"
@@ -95,13 +101,16 @@ jobs:
         run: |
           haxelib install flixel 5.6.1
           haxelib install flixel-addons 3.2.2
+          haxelib install flixel-ui 2.6.5
           haxelib install tjson 1.4.0
 
           haxelib set flixel 5.6.1
           haxelib set flixel-addons 3.2.2
+          haxelib set flixel-ui 2.6.5
 
           haxelib list
           haxelib path flixel-addons
+          haxelib path flixel-ui
 
       - name: Skip SScript setup mode
         shell: cmd
